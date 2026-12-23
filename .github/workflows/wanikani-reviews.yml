@@ -1,0 +1,53 @@
+name: WaniKani review count
+
+on:
+  schedule:
+    - cron: "7 * * * *" # hourly, UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wanikani-review-count
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Get the number of reviews waiting
+        env:
+          WK_TOKEN: ${{ secrets.WANIKANI_GET_API }}
+        run: |
+          set -euo pipefail
+          if [ -z "$WK_TOKEN" ]; then
+            echo "::error::The WANIKANI_GET_API secret is missing"
+            exit 1
+          fi
+          curl -fsS --retry 3 --max-time 30 \
+            -H "Authorization: Bearer $WK_TOKEN" \
+            -H "Wanikani-Revision: 20170710" \
+            "https://api.wanikani.com/v2/assignments?immediately_available_for_review=true" \
+            -o "$RUNNER_TEMP/response.json"
+          mkdir "$RUNNER_TEMP/out"
+          # Only the count and the time are published
+          jq -e --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{reviews: (.total_count | numbers), checked_at: $now}' \
+            "$RUNNER_TEMP/response.json" > "$RUNNER_TEMP/out/wanikani.json"
+          cat "$RUNNER_TEMP/out/wanikani.json"
+
+      - name: Publish it to the wanikani-status branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/out"
+          git init -q -b wanikani-status
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add wanikani.json
+          git commit -q -m "Update WaniKani review count"
+          # One commit, replaced each time, so main and its history stay clean
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" wanikani-status

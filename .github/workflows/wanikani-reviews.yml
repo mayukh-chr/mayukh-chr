@@ -1,13 +1,15 @@
 name: WaniKani review count
 
+# GitHub skips most scheduled runs, so each run starts the next one itself (the
+# "next" job). The schedule is only a backup that restarts the chain if it breaks.
 on:
   schedule:
     - cron: "7 * * * *" # hourly, UTC
   workflow_dispatch:
 
-permissions:
-  contents: write
+permissions: {}
 
+# A new run replaces the one that is waiting, so there is only ever one chain
 concurrency:
   group: wanikani-review-count
   cancel-in-progress: true
@@ -16,7 +18,15 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      started: ${{ steps.start.outputs.at }}
     steps:
+      - name: Note the start time
+        id: start
+        run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
+
       - name: Get the number of reviews waiting
         env:
           WK_TOKEN: ${{ secrets.WANIKANI_GET_API }}
@@ -51,3 +61,30 @@ jobs:
           git commit -q -m "Update WaniKani review count"
           # One commit, replaced each time, so main and its history stay clean
           git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" wanikani-status
+
+  next:
+    needs: publish
+    # Also after a failed check, so one WaniKani hiccup doesn't stop the chain
+    if: ${{ !cancelled() && github.ref_name == 'main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # This environment's wait timer (45 minutes) is what spaces the runs out.
+    # GitHub does the waiting, so no runner is in use meanwhile.
+    environment:
+      name: wanikani-wait
+      deployment: false
+    permissions:
+      actions: write
+    steps:
+      - name: Start the next run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STARTED: ${{ needs.publish.outputs.started }}
+        run: |
+          set -euo pipefail
+          # Without the wait timer this would loop nonstop, so stop instead
+          if [ $(( $(date +%s) - ${STARTED:-$(date +%s)} )) -lt 600 ]; then
+            echo "::error::Set a 45 minute wait timer on the wanikani-wait environment (Settings > Environments), then run this workflow again"
+            exit 1
+          fi
+          gh workflow run wanikani-reviews.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
